@@ -6,8 +6,12 @@
 
 | 工具 | 说明 |
 |---|---|
-| `list_orders(page, time_range, status, raw)` | 订单列表。time_range: recent_3m/this_year/last_year；status: all/wait_pay/wait_receive |
+| `list_orders(page, time_range, status, raw)` | 订单列表。time_range: recent_3m/this_year/last_year/年份数字；status: all/wait_pay/wait_receive/finished/cancelled |
 | `get_order_detail(order_id, raw)` | 订单详情 |
+| `list_cart(raw)` | 购物车查看（只读） |
+| `list_coupons(raw)` | 我的优惠券 |
+| `list_favorites(raw)` | 关注的商品 |
+| `list_addresses(raw)` | 收货地址列表（只读） |
 | `auth_status()` | cookie 导入状态（不回显值） |
 
 ## 原理
@@ -34,7 +38,9 @@ cookie 过期后重新导出导入即可。工具不实现扫码/密码登录，
 
 ## 已知未知数
 
-- d/s 参数除默认值（d=1 近三个月、s=4096 全部）外其余档位未逐项实测。
+- d/s 档位已实测：往年 d 直接传年份数字；s 待付款=1、待收货=128、已完成=1024、已取消=-1、全部=4096。
+- 商品搜索、商品详情价格、京豆、会员信息接口需要京东 PSign 签名（h5st + 设备指纹），无签名被拒绝，未实现。
+- 收藏为空时已实测；有收藏时的条目解析结构未实测，可用 raw 核对。
 - cookie 存活时长未实测；异地 IP 使用可能触发京东风控（验证码/限制），工具不代为绕过。假 cookie 实测返回明确报错并提示重新导出。
 
 ## 免责声明
