@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jd-mcp-cn"
+version = "0.1.0"
+description = "京东消费者订单只读 MCP server（非官方）：查询我的订单列表与详情"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "yiumanlenong" }]
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.0"]
+
+[project.scripts]
+jd-mcp-cn = "jd_mcp_cn.server:main"
+jd-import-auth = "jd_mcp_cn.import_auth:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
