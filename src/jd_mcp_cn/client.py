@@ -118,11 +118,16 @@ def _api(function_id: str, body: dict, cookie: str):
         "Referer": ORDER_LIST_URL, "Origin": "https://order.jd.com",
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept-Language": "zh-CN,zh;q=0.9",
+        "Accept-Encoding": "identity",
     })
     try:
         with urllib.request.urlopen(req, timeout=20,
                                     context=ssl.create_default_context()) as r:
-            text = r.read().decode("utf-8", "ignore")
+            try:
+                raw = r.read()
+            except Exception as e:  # IncompleteRead: use partial body
+                raw = getattr(e, "partial", b"") or b""
+            text = raw.decode("utf-8", "ignore")
     except urllib.error.HTTPError as e:
         raise AuthError(f"京东返回 HTTP {e.code}，cookie 可能已失效或触发风控。{IMPORT_HINT}")
     except OSError as e:
