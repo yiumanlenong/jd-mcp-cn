@@ -23,10 +23,11 @@ API_URL = "https://api.m.jd.com/client.action"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 
-# 时间范围 d 参数（网页版订单页下拉框；具体年份档位随年份滚动，未逐项实测）
-TIME_RANGES = {"recent_3m": "1", "this_year": "2", "last_year": "3"}
-# 状态 s 参数（4096=全部订单为网页默认；其余为常见取值，未逐项实测）
-STATUSES = {"all": "4096", "wait_pay": "1", "wait_receive": "2"}
+# 时间范围 d 参数（2026-12-21 实测：1=近3个月、2=今年内、往年直接传年份数字如 2025）
+TIME_RANGES = {"recent_3m": "1", "this_year": "2"}
+# 状态 s 参数（2026-12-21 实测订单页 JS 定义并逐项验证）
+STATUSES = {"all": "4096", "wait_pay": "1", "wait_receive": "128",
+            "completed": "1024", "cancelled": "-1"}
 
 IMPORT_HINT = (
     "未导入京东登录 cookie 或 cookie 已失效。请在自己已登录京东的 Chrome 里"
@@ -151,6 +152,9 @@ def summarize_order(o: dict) -> dict:
 
 def list_orders(page: int = 1, time_range: str = "recent_3m", status: str = "all", raw: bool = False):
     auth = load_auth()
+    if time_range == "last_year":
+        import datetime
+        time_range = str(datetime.date.today().year - 1)
     body = {"page": page,
             "d": int(TIME_RANGES.get(time_range, time_range)),
             "s": int(STATUSES.get(status, status))}
@@ -176,3 +180,121 @@ def get_order_detail(order_id: str, raw: bool = False):
               if str(o.get("orderId")) == str(order_id)]
     return {"order_id": order_id, "found": bool(orders),
             "order": orders[0] if orders else None}
+
+
+def _get_html(url: str, cookie: str, referer: str = None) -> str:
+    headers = {"User-Agent": UA, "Cookie": cookie,
+               "Accept-Language": "zh-CN,zh;q=0.9"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20,
+                                    context=ssl.create_default_context()) as r:
+            final = r.geturl()
+            raw = r.read()
+    except (urllib.error.HTTPError, OSError) as e:
+        raise AuthError(f"请求京东失败：{e}。{IMPORT_HINT}")
+    if "passport.jd.com" in final:
+        raise AuthError(f"京东跳转登录页，cookie 已失效。{IMPORT_HINT}")
+    return raw.decode("utf-8", "ignore")
+
+
+def _text(fragment: str) -> str:
+    return re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def list_cart(raw: bool = False):
+    """购物车只读查看（pcCart_jc_getCurrentCart，2026-12-21 实测无签名可调）。"""
+    auth = load_auth()
+    params = {"functionId": "pcCart_jc_getCurrentCart", "appid": "JDC_mall_cart",
+              "client": "pc", "clientVersion": "1.0.0", "loginType": "3"}
+    url = API_URL + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, data=b"{}", headers={
+        "User-Agent": UA, "Cookie": auth["cookie"],
+        "Referer": "https://cart.jd.com/", "Origin": "https://cart.jd.com",
+        "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20,
+                                    context=ssl.create_default_context()) as r:
+            result = json.loads(r.read().decode("utf-8", "ignore"))
+    except (urllib.error.HTTPError, OSError, json.JSONDecodeError) as e:
+        raise AuthError(f"请求京东购物车失败：{e}。{IMPORT_HINT}")
+    if raw:
+        return result
+    if not result.get("success"):
+        raise AuthError(f"京东购物车接口返回失败：{result.get('message') or result.get('code')}。{IMPORT_HINT}")
+    info = (result.get("resultData") or {}).get("cartInfo") or {}
+    items = []
+    for vendor in info.get("vendors") or []:
+        for entry in vendor.get("sorted") or []:
+            it = entry.get("item") or {}
+            if not it:
+                continue
+            items.append({"sku_id": it.get("Id"), "name": it.get("Name"),
+                          "num": it.get("Num"), "price": it.get("Price"),
+                          "shop": vendor.get("shopName")})
+    return {"count": info.get("cartNum"), "checked": info.get("checkedWareNum"),
+            "total_price": info.get("Price"), "items": items}
+
+
+def list_coupons(raw: bool = False):
+    """我的优惠券（quan.jd.com 服务端渲染页解析，2026-12-21 实测）。"""
+    auth = load_auth()
+    page = _get_html("https://quan.jd.com/user_quan.action", auth["cookie"])
+    if raw:
+        return {"html": page}
+    coupons = []
+    for block in re.split(r'class="coupon-item[\s"]', page)[1:]:
+        price = re.search(r'class="c-price"[^>]*>(.*?)</div>', block, re.S)
+        limit = re.search(r'class="c-limit"[^>]*>(.*?)</div>', block, re.S)
+        time_ = re.search(r'class="c-time"[^>]*>(.*?)</div>', block, re.S)
+        rng = re.search(r'限品类：</span>\s*<span[^>]*>(.*?)</span>', block, re.S)
+        coupons.append({
+            "value": _text(price.group(1)) if price else None,
+            "limit": _text(limit.group(1)) if limit else None,
+            "valid": _text(time_.group(1)) if time_ else None,
+            "range": _text(rng.group(1)) if rng else None,
+        })
+    return {"count": len(coupons), "coupons": coupons}
+
+
+def list_favorites(page: int = 1, raw: bool = False):
+    """关注的商品（t.jd.com/follow/product 服务端渲染，2026-12-21 实测账号为空）。"""
+    auth = load_auth()
+    url = f"https://t.jd.com/follow/product?page={page}"
+    html = _get_html(url, auth["cookie"])
+    if raw:
+        return {"html": html}
+    empty = "您还没有关注过任何商品" in html
+    items = []
+    for m in re.finditer(r'item\.jd\.com/(\d+)\.html"[^>]*>(.*?)</a>', html, re.S):
+        name = _text(m.group(2))
+        if name:
+            items.append({"sku_id": m.group(1), "name": name})
+    seen, uniq = set(), []
+    for it in items:
+        if it["sku_id"] not in seen:
+            seen.add(it["sku_id"]); uniq.append(it)
+    return {"page": page, "empty": empty, "count": len(uniq), "items": uniq,
+            "note": "有收藏时的条目结构未实测（实测账号收藏为空），解析对不上时用 raw 核对。"}
+
+
+def list_addresses(raw: bool = False):
+    """收货地址列表只读（easybuy.jd.com 服务端渲染，2026-12-21 实测）。含隐私，仅返回给账号本人。"""
+    auth = load_auth()
+    html = _get_html("https://easybuy.jd.com/address/getEasyBuyList.action",
+                     auth["cookie"], referer="https://t.jd.com/follow/product")
+    if raw:
+        return {"html": html}
+    pairs = re.findall(r'class="label"[^>]*>([^<]+)</span>\s*<div class="fl"[^>]*>(.*?)</div>',
+                       html, re.S)
+    addresses, current = [], {}
+    for label, value in pairs:
+        label = label.strip().rstrip("：:")
+        if label == "收货人" and current:
+            addresses.append(current); current = {}
+        current[label] = _text(value)
+    if current:
+        addresses.append(current)
+    return {"count": len(addresses), "addresses": addresses}
